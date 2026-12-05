@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FLASH Wallet Connection Check</title>
+<style>
+body{font-family:Arial;background:#101827;color:white;padding:20px}
+main{max-width:520px;margin:25px auto;background:#1d293b;padding:22px;border-radius:14px}
+button{width:100%;padding:15px;background:#16a085;color:white;border:0;border-radius:9px;font-size:17px}
+p{overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+<main>
+<h2>FLASH Wallet Connection Check</h2>
+<p>Read-only check. No transaction or transfer.</p>
+<button id="connect">Connect TronLink</button>
+<p id="status">Waiting for connection.</p>
+<p id="account"></p>
+<p id="network"></p>
+<p id="block"></p>
+</main>
+<script>
+async function findTronLink(){
+  if(window.tron && window.tron.isTronLink) return window.tron;
+  return new Promise(resolve=>{
+    let found=null;
+    const listener=e=>{
+      if(e.detail?.info?.name==="TronLink") found=e.detail.provider;
+    };
+    window.addEventListener("TIP6963:announceProvider",listener);
+    window.dispatchEvent(new Event("TIP6963:requestProvider"));
+    setTimeout(()=>{
+      window.removeEventListener("TIP6963:announceProvider",listener);
+      resolve(found || (window.tron?.isTronLink ? window.tron : null));
+    },1500);
+  });
+}
+document.getElementById("connect").onclick=async()=>{
+  const status=document.getElementById("status");
+  try{
+    status.textContent="Checking wallet...";
+    const provider=await findTronLink();
+    if(!provider){status.textContent="TronLink not detected. Open inside TronLink Discover.";return;}
+    status.textContent="Requesting connection approval...";
+    const accounts=await provider.request({method:"eth_requestAccounts"});
+    const tw=provider.tronWeb;
+    if(!accounts?.length || !tw){status.textContent="Wallet not authorized or not ready.";return;}
+    const address=tw.defaultAddress?.base58 || accounts[0];
+    document.getElementById("account").textContent="Connected address: "+address;
+    const host=tw.fullNode?.host || "Unknown";
+    document.getElementById("network").textContent="Node: "+host;
+    const b=await tw.trx.getCurrentBlock();
+    document.getElementById("block").textContent="Current block: "+b.block_header.raw_data.number;
+    status.textContent="Connection successful. No transaction was signed.";
+  }catch(e){
+    status.textContent="Connection failed or cancelled: "+(e.message||String(e));
+  }
+};
+</script>
+</body>
+</html>
