@@ -27,17 +27,22 @@ const EXPECTED = "TCA3WLxF6Nsj2RvoXsktyUBp8F3xgq1dKT";
 const MAINNET_CHAIN_ID = "0x2b6653dc";
 
 async function findTronLink(){
-  if(window.tron && window.tron.isTronLink) return window.tron;
+  if(window.tron?.isTronLink || window.tron?.tronWeb) return window.tron;
+  if(window.tronLink?.tronWeb) return window.tronLink;
+  if(window.tronLink?.request) return window.tronLink;
+
   return new Promise(resolve=>{
     let found=null;
     const listener=e=>{
-      if(e.detail?.info?.name==="TronLink") found=e.detail.provider;
+      const provider=e.detail?.provider;
+      const name=e.detail?.info?.name;
+      if(name==="TronLink" && provider) found=provider;
     };
     window.addEventListener("TIP6963:announceProvider",listener);
     window.dispatchEvent(new Event("TIP6963:requestProvider"));
     setTimeout(()=>{
       window.removeEventListener("TIP6963:announceProvider",listener);
-      resolve(found || (window.tron?.isTronLink ? window.tron : null));
+      resolve(found || window.tron || window.tronLink || null);
     },1500);
   });
 }
@@ -71,10 +76,18 @@ document.getElementById("connect").onclick=async()=>{
       return;
     }
 
-    const chain=await provider.request({method:"eth_chainId"});
+    const genesis=await tw.trx.getBlockByNumber(0);
+    const genesisId=genesis?.blockID;
+
+    if(!genesisId || genesisId.length<8){
+      status.textContent="STOP: Genesis block verification unavailable.";
+      return;
+    }
+
+    const chain="0x"+genesisId.slice(-8).toLowerCase();
     document.getElementById("chain").textContent="Chain ID: "+chain;
 
-    if(String(chain).toLowerCase()!==MAINNET_CHAIN_ID){
+    if(chain!==MAINNET_CHAIN_ID){
       status.textContent="STOP: Not verified as TRON Mainnet.";
       return;
     }
