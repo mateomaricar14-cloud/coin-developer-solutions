@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FLASH Wallet Diagnostic</title>
+<style>
+body{font-family:Arial;background:#101827;color:white;padding:20px}
+main{max-width:520px;margin:25px auto;background:#1d293b;padding:22px;border-radius:14px}
+button{width:100%;padding:15px;background:#16a085;color:white;border:0;border-radius:9px;font-size:17px}
+p{overflow-wrap:anywhere;line-height:1.5}
+</style>
+</head>
+<body>
+<main>
+<h2>FLASH Wallet Diagnostic</h2>
+<p>Read-only inspection. No connection request, signing, or transaction.</p>
+<button id="inspect">Inspect Wallet Interface</button>
+<pre id="result">Waiting...</pre>
+</main>
+<script>
+document.getElementById("inspect").onclick=()=>{
+  const report={
+    window_tron:typeof window.tron,
+    tron_isTronLink:!!window.tron?.isTronLink,
+    tron_tronWeb:!!window.tron?.tronWeb,
+    window_tronLink:typeof window.tronLink,
+    tronLink_tronWeb:!!window.tronLink?.tronWeb,
+    tronLink_request:typeof window.tronLink?.request,
+    window_tronWeb:typeof window.tronWeb,
+    tronWeb_trx:!!window.tronWeb?.trx
+  };
+  document.getElementById("result").textContent=
+    JSON.stringify(report,null,2);
+};
+</script>
+</body>
+</html>
