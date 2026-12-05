@@ -19,20 +19,26 @@ p{overflow-wrap:anywhere;line-height:1.5}
 <pre id="result">Waiting...</pre>
 </main>
 <script>
-document.getElementById("inspect").onclick=()=>{
-  const report={
-    window_tron:typeof window.tron,
-    tron_isTronLink:!!window.tron?.isTronLink,
-    tron_tronWeb:!!window.tron?.tronWeb,
-    window_tronLink:typeof window.tronLink,
-    tronLink_tronWeb:!!window.tronLink?.tronWeb,
-    tronLink_request:typeof window.tronLink?.request,
-    window_tronWeb:typeof window.tronWeb,
-    tronWeb_trx:!!window.tronWeb?.trx
-  };
-  document.getElementById("result").textContent=
-    JSON.stringify(report,null,2);
-};
+function inspectWallet(){
+  try {
+    const report={
+      window_tron:typeof window.tron,
+      tron_isTronLink:!!window.tron?.isTronLink,
+      tron_tronWeb:!!window.tron?.tronWeb,
+      window_tronLink:typeof window.tronLink,
+      tronLink_tronWeb:!!window.tronLink?.tronWeb,
+      tronLink_request:typeof window.tronLink?.request,
+      window_tronWeb:typeof window.tronWeb,
+      tronWeb_trx:!!window.tronWeb?.trx
+    };
+    document.getElementById("result").textContent=
+      JSON.stringify(report,null,2);
+  } catch(e) {
+    document.getElementById("result").textContent="Diagnostic error: "+e.message;
+  }
+}
+document.getElementById("inspect").onclick=inspectWallet;
+inspectWallet();
 </script>
 </body>
 </html>
