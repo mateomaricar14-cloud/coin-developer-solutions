@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FLASH Mainnet Wallet Check</title>
+<style>
+body{font-family:Arial;background:#101827;color:white;padding:20px}
+main{max-width:520px;margin:25px auto;background:#1d293b;padding:22px;border-radius:14px}
+button{width:100%;padding:15px;background:#16a085;color:white;border:0;border-radius:9px;font-size:17px}
+p{overflow-wrap:anywhere;line-height:1.5}
+</style>
+</head>
+<body>
+<main>
+<h2>FLASH Mainnet Wallet Verification</h2>
+<p>Read-only verification. No transaction, signing, or transfer.</p>
+<button id="connect">Connect TronLink</button>
+<p id="status">Waiting for connection.</p>
+<p id="account"></p>
+<p id="chain"></p>
+<p id="node"></p>
+<p id="block"></p>
+</main>
+<script>
+const EXPECTED = "TCA3WLxF6Nsj2RvoXsktyUBp8F3xgq1dKT";
+const MAINNET_CHAIN_ID = "0x2b6653dc";
+
+async function findTronLink(){
+  if(window.tron && window.tron.isTronLink) return window.tron;
+  return new Promise(resolve=>{
+    let found=null;
+    const listener=e=>{
+      if(e.detail?.info?.name==="TronLink") found=e.detail.provider;
+    };
+    window.addEventListener("TIP6963:announceProvider",listener);
+    window.dispatchEvent(new Event("TIP6963:requestProvider"));
+    setTimeout(()=>{
+      window.removeEventListener("TIP6963:announceProvider",listener);
+      resolve(found || (window.tron?.isTronLink ? window.tron : null));
+    },1500);
+  });
+}
+
+document.getElementById("connect").onclick=async()=>{
+  const status=document.getElementById("status");
+  for(const id of ["account","chain","node","block"])
+    document.getElementById(id).textContent="";
+  try{
+    status.textContent="Checking TronLink...";
+    const provider=await findTronLink();
+    if(!provider){
+      status.textContent="STOP: TronLink not detected.";
+      return;
+    }
+
+    status.textContent="Requesting wallet connection...";
+    const accounts=await provider.request({method:"eth_requestAccounts"});
+    const tw=provider.tronWeb;
+    if(!accounts?.length || !tw){
+      status.textContent="STOP: Wallet not authorized or not ready.";
+      return;
+    }
+
+    const address=tw.defaultAddress?.base58;
+    document.getElementById("account").textContent=
+      "Connected address: "+(address||"Unavailable");
+
+    if(address!==EXPECTED){
+      status.textContent="STOP: Connected address does not match expected wallet.";
+      return;
+    }
+
+    const chain=await provider.request({method:"eth_chainId"});
+    document.getElementById("chain").textContent="Chain ID: "+chain;
+
+    if(String(chain).toLowerCase()!==MAINNET_CHAIN_ID){
+      status.textContent="STOP: Not verified as TRON Mainnet.";
+      return;
+    }
+
+    const host=tw.fullNode?.host||"Unknown";
+    document.getElementById("node").textContent="Node: "+host;
+    const b=await tw.trx.getCurrentBlock();
+    document.getElementById("block").textContent=
+      "Current block: "+b.block_header.raw_data.number;
+
+    status.textContent=
+      "PASS: Wallet address and Mainnet chain ID match. Read-only check only.";
+  }catch(e){
+    status.textContent="STOP: Verification failed: "+(e.message||String(e));
+  }
+};
+</script>
+</body>
+</html>
