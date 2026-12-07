@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FLASH Mainnet Deployment</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;padding:18px;background:#08111f;color:#f4f4f4;font:15px Arial;line-height:1.55}
+main{max-width:620px;margin:20px auto;background:#111e30;border:1px solid #293b52;border-radius:14px;padding:22px}
+h1,h2{color:#e8bd62}
+p{overflow-wrap:anywhere}
+button{width:100%;padding:14px;margin:8px 0;background:#b58b3b;color:#111;border:0;border-radius:8px;font-weight:bold;font-size:16px}
+button:disabled{opacity:.4}
+input{width:100%;padding:13px;margin:8px 0;background:#08111f;color:white;border:1px solid #526078;border-radius:7px}
+.panel{background:#08111f;border:1px solid #293b52;border-radius:8px;padding:13px;margin:12px 0;overflow-wrap:anywhere}
+.warn{color:#ffd27a}
+.good{color:#80e0a3}
+.small{font-size:13px;color:#aebbd0}
+.status{font-weight:bold;overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+<main>
+<h1>FLASH Mainnet Deployment</h1>
+<p class="warn"><b>Real Mainnet transaction.</b> Deployment consumes TRX and cannot be undone. This page never asks for a private key or recovery phrase.</p>
+<div class="panel">
+<b>Fixed deployment settings</b>
+<p>Wallet: TCA3WLxF6Nsj2RvoXsktyUBp8F3xgq1dKT</p>
+<p>Network: TRON Mainnet — 0x2b6653dc</p>
+<p>Contract: FLASH</p>
+<p>Supply: 100,000,000,000 FLASH · 6 decimals</p>
+<p>Fee limit: 100 TRX maximum Energy fee</p>
+<p>Energy payer: deploying wallet (100%)</p>
+</div>
+
+<h2>1. Connect wallet</h2>
+<button id="connect">Connect TronLink</button>
+<p id="connection" class="status">Not connected.</p>
+<div id="walletInfo" class="panel" hidden></div>
+
+<h2>2. Prepare and estimate</h2>
+<p class="small">Fetches and verifies the published artifact, simulates deployment, checks current chain fees and wallet resources, then creates an unsigned transaction. No signing or broadcast.</p>
+<button id="prepare" disabled>Prepare deployment</button>
+<div id="estimate" class="panel">Waiting for wallet connection.</div>
+
+<h2>3. Sign in TronLink</h2>
+<p class="small">Signing opens a TronLink approval request. Review it carefully. Signing does not broadcast.</p>
+<button id="sign" disabled>Request signature</button>
+<p id="signStatus" class="status">Not signed.</p>
+
+<h2>4. Broadcast to Mainnet</h2>
+<p class="warn">This is the final on-chain action. Type the exact confirmation phrase only when you are ready to submit the signed deployment transaction.</p>
+<input id="confirmText" placeholder="Type BROADCAST FLASH MAINNET" autocomplete="off">
+<button id="broadcast" disabled>Broadcast deployment</button>
+<p id="broadcastStatus" class="status">Not broadcast.</p>
+
+<h2>5. Verify on-chain</h2>
+<button id="verify" disabled>Verify deployment</button>
+<div id="verification" class="panel">Waiting for a broadcast transaction.</div>
+</main>
+
+<script>
+"use strict";
+const EXPECTED="TCA3WLxF6Nsj2RvoXsktyUBp8F3xgq1dKT";
+const MAINNET_CHAIN_ID="0x2b6653dc";
+const ARTIFACT_HASH="dc6581cbc105a14ccfa6fdae0af4ac9434bf07b2f4e4800f6e2fcb643b27eddc";
+const FEE_LIMIT=100000000;
+const ORIGIN_ENERGY_LIMIT=10000000;
+const BUFFER=1.20;
+const API="https://api.trongrid.io";
+
+let provider=null,tw=null,artifact=null,unsignedTx=null,signedTx=null;
+let predictedAddress=null,lastEstimate=null,broadcastTxID=null;
+
+const el=id=>document.getElementById(id);
+const say=(id,msg)=>{el(id).textContent=msg};
+const trx=sun=>(Number(sun)/1e6).toFixed(6);
+const varintLength=n=>{let l=1;while(n>=128){n=Math.floor(n/128);l++;}return l;};
+const cleanHex=hex=>{const value=String(hex||"").replace(/^0x/i,"");if(!value||value.length%2||!/^[0-9a-f]+$/i.test(value))throw Error("Invalid protobuf hex data.");return value;};
+const bytesFieldSize=hex=>{const n=cleanHex(hex).length/2;return 1+varintLength(n)+n;};
+const estimateBandwidth=(rawDataHex,signatureHexes=[])=>{
+  if(!Array.isArray(signatureHexes)||!signatureHexes.length)throw Error("Missing transaction signatures.");
+  return bytesFieldSize(rawDataHex)+signatureHexes.reduce((total,sig)=>{
+    const normalized=cleanHex(sig);
+    if(normalized.length!==130)throw Error("Invalid TRON signature length; expected 65 bytes.");
+    return total+bytesFieldSize(normalized);
+  },0)+64;
+};
+
+function clearPrepared(){
+  unsignedTx=null;signedTx=null;predictedAddress=null;lastEstimate=null;broadcastTxID=null;
+  el("sign").disabled=true;el("broadcast").disabled=true;
+  el("verify").disabled=true;el("confirmText").value="";
+  say("signStatus","Not signed.");
+  say("broadcastStatus","Not broadcast.");
+  say("estimate","Prepare a fresh transaction after connecting.");
+  say("verification","Waiting for a broadcast transaction.");
+}
+
+async function findTronLink(){
+  if(window.tron?.isTronLink)return window.tron;
+  return new Promise(resolve=>{
+    let found=null;
+    const listener=e=>{
+      if(e.detail?.info?.name==="TronLink"&&e.detail?.provider)
+        found=e.detail.provider;
+    };
+    window.addEventListener("TIP6963:announceProvider",listener);
+    window.dispatchEvent(new Event("TIP6963:requestProvider"));
+    setTimeout(()=>{
+      window.removeEventListener("TIP6963:announceProvider",listener);
+      resolve(found|| (window.tron?.isTronLink?window.tron:null));
+    },1500);
+  });
+}
+
+async function verifyNetwork(){
+  if(!provider||!tw)throw Error("Connect TronLink first.");
+  const accounts=await provider.request({method:"eth_requestAccounts"});
+  const address=tw.defaultAddress?.base58;
+  if(!accounts?.length||address!==EXPECTED)
+    throw Error("STOP: Connected wallet does not match the required deployer address.");
+  const genesis=await tw.trx.getBlockByNumber(0);
+  const chain="0x"+String(genesis?.blockID||"").slice(-8).toLowerCase();
+  if(chain!==MAINNET_CHAIN_ID)
+    throw Error("STOP: Wallet is not verified on TRON Mainnet.");
+  return address;
+}
+
+async function loadArtifact(){
+  if(artifact)return artifact;
+  const response=await fetch("./flash-artifacts/FLASH.json",{cache:"no-store"});
+  if(!response.ok)throw Error("Cannot load FLASH artifact: HTTP "+response.status);
+  const raw=await response.text();
+  const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(raw));
+  const hash=Array.from(new Uint8Array(digest)).map(x=>x.toString(16).padStart(2,"0")).join("");
+  if(hash!==ARTIFACT_HASH)throw Error("STOP: Artifact SHA256 does not match the verified build.");
+  const a=JSON.parse(raw);
+  if(a.contractName!=="FLASH"||!a.abi||!a.bytecode||!a.deployedBytecode)
+    throw Error("STOP: FLASH artifact structure is invalid.");
+  if(a.abi.find(x=>x.type==="constructor")?.inputs?.length)
+    throw Error("STOP: Unexpected constructor parameters.");
+  artifact=a;
+  return a;
+}
+
+async function post(path,body){
+  const response=await fetch(API+path,{
+    method:"POST",
+    headers:{"Content-Type":"application/json"},
+    body:JSON.stringify(body)
+  });
+  if(!response.ok)throw Error(path+" HTTP "+response.status);
+  return response.json();
+}
+
+el("connect").onclick=async()=>{
+  try{
+    clearPrepared();
+    say("connection","Looking for TronLink...");
+    provider=await findTronLink();
+    if(!provider)throw Error("TronLink not detected. Open this page inside TronLink.");
+    await provider.request({method:"eth_requestAccounts"});
+    tw=provider.tronWeb;
+    if(!tw)throw Error("TronLink TronWeb provider is not ready.");
+    const address=await verifyNetwork();
+    const [balance,resources]=await Promise.all([
+      tw.trx.getBalance(address),tw.trx.getAccountResources(address)
+    ]);
+    say("connection","PASS: Wallet connected and Mainnet verified.");
+    el("walletInfo").hidden=false;
+    el("walletInfo").textContent=
+      "Address: "+address+
+      " | Balance: "+trx(balance)+" TRX"+
+      " | Free Bandwidth: "+Math.max(0,(resources.freeNetLimit||0)-(resources.freeNetUsed||0))+
+      " | Energy available: "+Math.max(0,(resources.EnergyLimit||0)-(resources.EnergyUsed||0));
+    el("prepare").disabled=false;
+    if(provider.on){
+      provider.on("accountsChanged",()=>{tw=null;provider=null;clearPrepared();say("connection","Wallet changed. Reconnect and verify again.");});
+      provider.on("chainChanged",()=>{tw=null;provider=null;clearPrepared();say("connection","Network changed. Reconnect and verify again.");});
+    }
+  }catch(e){
+    say("connection","STOP: "+(e?.message||String(e)));
+    el("prepare").disabled=true;
+  }
+};
+
+el("prepare").onclick=async()=>{
+  try{
+    clearPrepared();
+    el("prepare").disabled=true;
+    say("estimate","Verifying artifact and simulating deployment...");
+    const address=await verifyNetwork();
+    const a=await loadArtifact();
+    const data=a.bytecode.replace(/^0x/,"");
+    const simulation=await post("/wallet/triggerconstantcontract",{
+      owner_address:address,data,visible:true
+    });
+    if(simulation.result?.result!==true)
+      throw Error("Deployment simulation rejected by Mainnet node.");
+    const energy=Number(simulation.energy_used);
+    if(!Number.isFinite(energy)||energy<=0)
+      throw Error("No valid Energy estimate returned.");
+    const params=await tw.trx.getChainParameters();
+    const value=k=>Number(params.find(x=>x.key===k)?.value);
+    const energyFee=value("getEnergyFee");
+    const bandwidthFee=value("getTransactionFee");
+    if(!energyFee||!bandwidthFee)throw Error("Current chain fee parameters unavailable.");
+    const [balance,resources]=await Promise.all([
+      tw.trx.getBalance(address),tw.trx.getAccountResources(address)
+    ]);
+    const tx=await tw.transactionBuilder.createSmartContract({
+      abi:a.abi,bytecode:data,name:"FLASH",feeLimit:FEE_LIMIT,
+      userFeePercentage:100,originEnergyLimit:ORIGIN_ENERGY_LIMIT,
+      callValue:0,parameters:[]
+    },address);
+    if(!tx?.raw_data_hex||!tx?.raw_data?.contract?.length)
+      throw Error("Unsigned deployment transaction is incomplete.");
+    const contract=tx.raw_data.contract[0];
+    const v=contract.parameter?.value;
+    const nc=v?.new_contract;
+    if(contract.type!=="CreateSmartContract"||
+       tw.address.fromHex(v.owner_address)!==EXPECTED||
+       nc?.bytecode?.replace(/^0x/,"").toLowerCase()!==data.toLowerCase()||
+       Number(v.call_value)!==0||
+       Number(nc.consume_user_resource_percent)!==100||
+       Number(nc.origin_energy_limit)!==ORIGIN_ENERGY_LIMIT||
+       Number(tx.raw_data.fee_limit)!==FEE_LIMIT)
+      throw Error("STOP: Unsigned transaction does not match approved FLASH deployment settings.");
+    const estimatedBytes=estimateBandwidth(tx.raw_data_hex,["00".repeat(65)]);
+    const stakedBandwidth=Math.max(0,(resources.NetLimit||0)-(resources.NetUsed||0));
+    const freeBandwidth=Math.max(0,(resources.freeNetLimit||0)-(resources.freeNetUsed||0));
+    const paidBytes=(stakedBandwidth>=estimatedBytes||freeBandwidth>=estimatedBytes)?0:estimatedBytes;
+    const energySun=energy*energyFee;
+    const bandwidthSun=paidBytes*bandwidthFee;
+    const estimate=energySun+bandwidthSun;
+    const buffered=estimate*BUFFER;
+    const expiry=Number(tx.raw_data.expiration||0);
+    if(!expiry||expiry<=Date.now()+10000)
+      throw Error("Transaction expiry is too close. Prepare a fresh transaction.");
+    if(energySun>FEE_LIMIT)
+      throw Error("STOP: Estimated Energy fee exceeds the 100 TRX fee limit.");
+    const predicted=tx.contract_address?
+      tw.address.fromHex(tx.contract_address):null;
+    if(!predicted)throw Error("No predicted contract address returned.");
+    unsignedTx=tx;predictedAddress=predicted;
+    lastEstimate={energy,energyFee,bandwidthFee,estimatedBytes,paidBytes,estimate,buffered,balance,expiry};
+    const enough=balance>=buffered;
+    el("estimate").textContent=
+      "SIMULATION: PASS"+
+      " | Energy: "+energy.toLocaleString()+
+      " | Energy price: "+energyFee+" SUN/unit"+
+      " | Energy cost: "+trx(energySun)+" TRX"+
+      " | Estimated transaction size incl. signature reserve: "+estimatedBytes+" bytes"+
+      " | Estimated paid Bandwidth: "+paidBytes+" bytes"+
+      " | Bandwidth cost: "+trx(bandwidthSun)+" TRX"+
+      " | Estimated total: "+trx(estimate)+" TRX"+
+      " | 20% buffer target: "+trx(buffered)+" TRX"+
+      " | Current balance: "+trx(balance)+" TRX"+
+      " | Additional funds needed for buffer: "+trx(Math.max(0,buffered-balance))+" TRX"+
+      " | Fee limit: 100 TRX"+
+      " | Predicted address (NOT deployed): "+predicted+
+      " | Transaction expires: "+new Date(expiry).toLocaleString()+
+      (enough?" | BALANCE CHECK: PASS":" | BALANCE CHECK: FAIL — DO NOT SIGN");
+    el("sign").disabled=!enough;
+    say("signStatus",enough?"Ready for your separate TronLink signing approval.":"Signing blocked: wallet balance is below the estimated cost plus buffer.");
+  }catch(e){
+    say("estimate","STOP: "+(e?.message||String(e)));
+    el("sign").disabled=true;
+  }finally{
+    el("prepare").disabled=false;
+  }
+};
+
+el("sign").onclick=async()=>{
+  try{
+    if(!unsignedTx||!lastEstimate)throw Error("Prepare a fresh transaction first.");
+    await verifyNetwork();
+    if(Date.now()>lastEstimate.expiry-10000)
+      throw Error("Transaction is nearly expired. Prepare again.");
+    say("signStatus","Waiting for TronLink approval...");
+    const result=await tw.trx.sign(unsignedTx);
+    if(!result?.signature?.length||result.txID!==unsignedTx.txID||result.raw_data_hex!==unsignedTx.raw_data_hex)
+      throw Error("Signature missing or signed transaction data changed.");
+    if(result.signature.length!==1)throw Error("STOP: Expected exactly one TronLink signature.");
+    const signedBytes=estimateBandwidth(result.raw_data_hex,result.signature);
+    const freshParams=await tw.trx.getChainParameters();
+    const fee=k=>Number(freshParams.find(x=>x.key===k)?.value);
+    const freshEnergyFee=fee("getEnergyFee"),freshBandwidthFee=fee("getTransactionFee");
+    if(!freshEnergyFee||!freshBandwidthFee)throw Error("Current Mainnet fee parameters unavailable.");
+    const [freshBalance,freshResources]=await Promise.all([tw.trx.getBalance(EXPECTED),tw.trx.getAccountResources(EXPECTED)]);
+    const freshStaked=Math.max(0,(freshResources.NetLimit||0)-(freshResources.NetUsed||0));
+    const freshFree=Math.max(0,(freshResources.freeNetLimit||0)-(freshResources.freeNetUsed||0));
+    const freshPaidBytes=(freshStaked>=signedBytes||freshFree>=signedBytes)?0:signedBytes;
+    const freshEnergySun=lastEstimate.energy*freshEnergyFee;
+    if(freshEnergySun>FEE_LIMIT)throw Error("STOP: Current Energy estimate exceeds the 100 TRX fee limit.");
+    const freshTotal=freshEnergySun+freshPaidBytes*freshBandwidthFee;
+    const freshBuffered=freshTotal*BUFFER;
+    if(freshBalance<freshBuffered)throw Error("STOP: Signed transaction fee plus 20% buffer exceeds current wallet balance. Do not broadcast.");
+    lastEstimate={...lastEstimate,energyFee:freshEnergyFee,bandwidthFee:freshBandwidthFee,estimatedBytes:signedBytes,paidBytes:freshPaidBytes,estimate:freshTotal,buffered:freshBuffered,balance:freshBalance};
+    signedTx=result;
+    el("confirmText").value="";
+    el("broadcast").disabled=true;
+    say("signStatus","SIGNED by TronLink — NOT BROADCAST. Signed size: "+signedBytes+" bytes. Refreshed estimated total: "+trx(freshTotal)+" TRX; 20% buffer: "+trx(freshBuffered)+" TRX. Type the exact confirmation phrase only if you intend to deploy.");
+  }catch(e){
+    signedTx=null;el("broadcast").disabled=true;
+    say("signStatus","Signing stopped: "+(e?.message||String(e)));
+  }
+};
+
+el("confirmText").oninput=()=>{
+  el("broadcast").disabled=!(signedTx&&el("confirmText").value==="BROADCAST FLASH MAINNET");
+};
+
+el("broadcast").onclick=async()=>{
+  try{
+    if(!signedTx||el("confirmText").value!=="BROADCAST FLASH MAINNET")
+      throw Error("Exact broadcast confirmation phrase required.");
+    await verifyNetwork();
+    if(!lastEstimate||!signedTx.signature?.length)throw Error("Missing signed transaction fee data.");
+    if(signedTx.txID!==unsignedTx?.txID||signedTx.raw_data_hex!==unsignedTx?.raw_data_hex)
+      throw Error("STOP: Signed transaction does not match the prepared transaction.");
+    if(Date.now()>lastEstimate.expiry)
+      throw Error("Signed transaction expired. Do not broadcast; prepare and sign a fresh transaction.");
+
+    const finalBytes=estimateBandwidth(signedTx.raw_data_hex,signedTx.signature);
+    const finalParams=await tw.trx.getChainParameters();
+    const getFinalFee=k=>Number(finalParams.find(x=>x.key===k)?.value);
+    const finalEnergyFee=getFinalFee("getEnergyFee");
+    const finalBandwidthFee=getFinalFee("getTransactionFee");
+    if(!finalEnergyFee||!finalBandwidthFee)throw Error("Current Mainnet fee parameters unavailable.");
+    const [finalBalance,finalResources]=await Promise.all([
+      tw.trx.getBalance(EXPECTED),tw.trx.getAccountResources(EXPECTED)
+    ]);
+    const finalStaked=Math.max(0,(finalResources.NetLimit||0)-(finalResources.NetUsed||0));
+    const finalFree=Math.max(0,(finalResources.freeNetLimit||0)-(finalResources.freeNetUsed||0));
+    const finalPaidBytes=(finalStaked>=finalBytes||finalFree>=finalBytes)?0:finalBytes;
+    const finalEnergySun=lastEstimate.energy*finalEnergyFee;
+    if(finalEnergySun>FEE_LIMIT)throw Error("STOP: Current Energy estimate exceeds the 100 TRX fee limit.");
+    const finalTotal=finalEnergySun+finalPaidBytes*finalBandwidthFee;
+    const finalBuffered=finalTotal*BUFFER;
+    if(finalBalance<finalBuffered)throw Error("STOP: Current balance is below the refreshed fee estimate plus 20% buffer. Do not broadcast.");
+    if(Date.now()>lastEstimate.expiry)
+      throw Error("Signed transaction expired during final checks. Prepare and sign a fresh transaction.");
+    lastEstimate={...lastEstimate,energyFee:finalEnergyFee,bandwidthFee:finalBandwidthFee,estimatedBytes:finalBytes,paidBytes:finalPaidBytes,estimate:finalTotal,buffered:finalBuffered,balance:finalBalance};
+    say("broadcastStatus","Final check passed. Estimated fee: "+trx(finalTotal)+" TRX; with 20% buffer: "+trx(finalBuffered)+" TRX. Awaiting your confirmation.");
+    if(!window.confirm("FINAL MAINNET ACTION: Broadcast FLASH deployment from "+EXPECTED+"? Estimated fee: "+trx(finalTotal)+" TRX; 20% buffer: "+trx(finalBuffered)+" TRX. This spends TRX and cannot be undone."))
+      return;
+    el("broadcast").disabled=true;
+    say("broadcastStatus","Broadcasting signed transaction...");
+    const response=await tw.trx.sendRawTransaction(signedTx);
+    if(response?.result!==true)
+      throw Error("Node did not accept broadcast: "+JSON.stringify(response));
+    broadcastTxID=response.txid||response.txID||signedTx.txID;
+    say("broadcastStatus","Broadcast accepted by node. This is NOT yet proof of successful deployment. TXID: "+broadcastTxID);
+    el("verify").disabled=false;
+  }catch(e){
+    say("broadcastStatus","Broadcast not confirmed: "+(e?.message||String(e)));
+  }
+};
+
+el("verify").onclick=async()=>{
+  try{
+    if(!broadcastTxID)throw Error("No broadcast transaction ID.");
+    await verifyNetwork();
+    say("verification","Checking transaction receipt...");
+    const info=await tw.trx.getTransactionInfo(broadcastTxID);
+    if(!info||!info.id)throw Error("Receipt not available yet. Wait for confirmation and check again.");
+    if(info.receipt?.result!=="SUCCESS")
+      throw Error("Transaction is not confirmed successful. Receipt: "+(info.receipt?.result||"pending or failed"));
+    const contract=await tw.contract(artifact.abi,predictedAddress);
+    const [name,symbol,decimals,supply,owner]=await Promise.all([
+      contract.name().call(),contract.symbol().call(),contract.decimals().call(),
+      contract.totalSupply().call(),contract.owner().call()
+    ]);
+    const ownerText=String(owner);
+    const ownerAddress=ownerText.startsWith("41")?tw.address.fromHex(ownerText):ownerText;
+    const checks={
+      name:String(name)==="FLASH",
+      symbol:String(symbol)==="FLASH",
+      decimals:Number(decimals)===6,
+      totalSupply:String(supply)==="100000000000000000",
+      owner:ownerAddress===EXPECTED
+    };
+    const passed=Object.values(checks).every(Boolean);
+    say("verification",
+      (passed?"PASS — ON-CHAIN CONTRACT VERIFIED":"STOP — ON-CHAIN CHECK MISMATCH")+
+      " | TXID: "+broadcastTxID+
+      " | Contract: "+predictedAddress+
+      " | Name: "+name+" ["+checks.name+"]"+
+      " | Symbol: "+symbol+" ["+checks.symbol+"]"+
+      " | Decimals: "+decimals+" ["+checks.decimals+"]"+
+      " | Total supply raw: "+supply+" ["+checks.totalSupply+"]"+
+      " | Owner: "+ownerAddress+" ["+checks.owner+"]");
+  }catch(e){
+    say("verification","Verification incomplete: "+(e?.message||String(e)));
+  }
+};
+</script>
+</body>
+</html>
