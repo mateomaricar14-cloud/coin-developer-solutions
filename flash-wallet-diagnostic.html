@@ -22,17 +22,18 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5}
 function inspectWallet(){
   try {
     const trust = window.trustwallet;
-    const tronLink = trust?.tronLink;
+    const trustTron = trust?.tron;
+    const tronLink = window.tronLink;
     const report = {
       browserUserAgent: navigator.userAgent,
-      isTrustApp: /Trust/i.test(navigator.userAgent),
       windowTrustWallet: typeof trust,
-      trustWalletTronLink: !!tronLink,
-      trustWalletTronWeb: !!tronLink?.tronWeb,
-      trustWalletReady: !!tronLink?.ready,
-      trustWalletRequest: typeof tronLink?.request,
-      windowTron: typeof window.tron,
-      windowTronLink: typeof window.tronLink,
+      trustWalletTron: typeof trustTron,
+      trustWalletTronRequest: typeof trustTron?.request,
+      trustWalletTronWeb: !!trustTron?.tronWeb,
+      trustWalletTronReady: !!trustTron?.ready,
+      windowTronLink: typeof tronLink,
+      windowTronLinkRequest: typeof tronLink?.request,
+      windowTronLinkTronWeb: !!tronLink?.tronWeb,
       windowTronWeb: typeof window.tronWeb
     };
     document.getElementById('result').textContent =
