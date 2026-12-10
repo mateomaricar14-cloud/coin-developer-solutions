@@ -8,7 +8,7 @@
 body{font-family:Arial;background:#101827;color:white;padding:20px}
 main{max-width:520px;margin:25px auto;background:#1d293b;padding:22px;border-radius:14px}
 button{width:100%;padding:15px;background:#16a085;color:white;border:0;border-radius:9px;font-size:17px}
-p{overflow-wrap:anywhere;line-height:1.5}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5}
 </style>
 </head>
 <body>
@@ -16,28 +16,33 @@ p{overflow-wrap:anywhere;line-height:1.5}
 <h2>FLASH Wallet Diagnostic</h2>
 <p>Read-only inspection. No connection request, signing, or transaction.</p>
 <button id="inspect">Inspect Wallet Interface</button>
-<pre id="result">Waiting...</pre>
+<pre id="result">Checking...</pre>
 </main>
 <script>
 function inspectWallet(){
   try {
-    const report={
-      window_tron:typeof window.tron,
-      tron_isTronLink:!!window.tron?.isTronLink,
-      tron_tronWeb:!!window.tron?.tronWeb,
-      window_tronLink:typeof window.tronLink,
-      tronLink_tronWeb:!!window.tronLink?.tronWeb,
-      tronLink_request:typeof window.tronLink?.request,
-      window_tronWeb:typeof window.tronWeb,
-      tronWeb_trx:!!window.tronWeb?.trx
+    const trust = window.trustwallet;
+    const tronLink = trust?.tronLink;
+    const report = {
+      browserUserAgent: navigator.userAgent,
+      isTrustApp: /Trust/i.test(navigator.userAgent),
+      windowTrustWallet: typeof trust,
+      trustWalletTronLink: !!tronLink,
+      trustWalletTronWeb: !!tronLink?.tronWeb,
+      trustWalletReady: !!tronLink?.ready,
+      trustWalletRequest: typeof tronLink?.request,
+      windowTron: typeof window.tron,
+      windowTronLink: typeof window.tronLink,
+      windowTronWeb: typeof window.tronWeb
     };
-    document.getElementById("result").textContent=
-      JSON.stringify(report,null,2);
+    document.getElementById('result').textContent =
+      JSON.stringify(report, null, 2);
   } catch(e) {
-    document.getElementById("result").textContent="Diagnostic error: "+e.message;
+    document.getElementById('result').textContent =
+      'Diagnostic error: ' + e.message;
   }
 }
-document.getElementById("inspect").onclick=inspectWallet;
+document.getElementById('inspect').addEventListener('click', inspectWallet);
 inspectWallet();
 </script>
 </body>
